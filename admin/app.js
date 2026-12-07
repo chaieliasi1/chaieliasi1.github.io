@@ -75,6 +75,12 @@
   const intlPhone = p => { const d = String(p || '').replace(/\D/g, ''); return d.startsWith('0') ? '972' + d.slice(1) : d; };
   const waUrl = (phone, text) => 'https://wa.me/' + intlPhone(phone) + (text ? '?text=' + encodeURIComponent(text) : '');
   const firstName = name => String(name).split(/\s+ו?/)[0];
+  // who the tasks belong to: a couple keeps both names ("אביב וברק"), a family its full name
+  const ownerName = name => {
+    const w = String(name).trim().split(/\s+/);
+    if (w[0] === 'משפחת') return w.join(' ');
+    return w.some((x, i) => i && x.startsWith('ו')) ? w.slice(0, w.length > 2 ? -1 : undefined).join(' ') : w[0];
+  };
   const onboardText = (name, url, gender) => 'היי ' + firstName(name) + ', כאן חי 🙂\nלפני שיוצאים לדרך, הנה ההסכמות לחתימה ושאלון קצר לפני הפגישה הראשונה. בסוף מחכה ' +
     (gender === 'm' || gender === 'f' ? 'לך' : 'לכם') + ' גם רשימת המסמכים שכדאי להכין לפגישה:\n' + url;
 
@@ -480,7 +486,7 @@
 
   // one list per side (the client's, mine): open first, by meeting; done ones below, dimmed
   function tasksBlock(p, tasks, act) {
-    const groups = [['client', 'של ' + firstName(p.name)], ['me', 'שלי']];
+    const groups = [['client', 'של ' + ownerName(p.name)], ['me', 'שלי']];
     const order = (a, b) => (a.done - b.done) || (a.meeting - b.meeting) || a.created.localeCompare(b.created);
     const out = groups.map(([who, label]) => {
       const list = tasks.filter(t => t.who === who).sort(order);
@@ -528,7 +534,7 @@
     } },
       h('div', { class: 'row' }, closeX(), h('h2', {}, t.done ? 'משימה שבוצעה' : 'סימון שבוצעה')),
       h('div', { class: 'row' },
-        h('p', { class: 'hint', style: 'margin-top:0' }, (t.who === 'me' ? 'משימה שלי' : 'משימה של ' + firstName(p.name)) + (t.meeting ? ' · פגישה ' + t.meeting : '')),
+        h('p', { class: 'hint', style: 'margin-top:0' }, (t.who === 'me' ? 'משימה שלי' : 'משימה של ' + ownerName(p.name)) + (t.meeting ? ' · פגישה ' + t.meeting : '')),
         h('label', { class: 'lbl', for: 'tk-text' }, 'המשימה'), text,
         h('label', { class: 'lbl', for: 'tk-note' }, 'מה נעשה (לא חובה)'), note, go,
         h('div', { class: 'btns', style: 'margin-top:12px' },
@@ -539,7 +545,7 @@
   function addTaskSheet(p, act) {
     let who = 'client';
     const text = h('textarea', { class: 'field', id: 'nt-text', placeholder: 'משימה בכל שורה' });
-    const pills = h('div', { class: 'pills', role: 'radiogroup', 'aria-label': 'של מי' }, [['client', 'של ' + firstName(p.name)], ['me', 'שלי']].map(([k, l]) =>
+    const pills = h('div', { class: 'pills', role: 'radiogroup', 'aria-label': 'של מי' }, [['client', 'של ' + ownerName(p.name)], ['me', 'שלי']].map(([k, l]) =>
       h('label', {}, h('input', { type: 'radio', name: 'nt-who', value: k, checked: k === who, onchange: () => { who = k; } }), h('span', {}, l))));
     const go = h('button', { class: 'go', type: 'submit' }, 'הוספה');
     openSheet(h('form', { novalidate: true, onsubmit: async e => {
@@ -630,7 +636,7 @@
     } },
       h('div', { class: 'row' }, closeX(), h('h2', {}, inProcess ? 'פגישה ' + (p.meetingsDone + 1) + ' התקיימה' : 'שיחת ההיכרות התקיימה')),
       h('div', { class: 'row' }, h('label', { class: 'lbl', for: 'md-sum' }, 'סיכום קצר (לא חובה)'), sum,
-        inProcess ? [h('label', { class: 'lbl', for: 'md-tc' }, 'משימות ל' + firstName(p.name) + ' (לא חובה)'), tClient,
+        inProcess ? [h('label', { class: 'lbl', for: 'md-tc' }, 'משימות ל' + ownerName(p.name) + ' (לא חובה)'), tClient,
           h('label', { class: 'lbl', for: 'md-tm' }, 'משימות שלי (לא חובה)'), tMe] : null,
         last ? h('p', { class: 'hint', style: 'margin-top:.7rem' }, 'זו הפגישה האחרונה. הכרטיס יעבור ל"סיים" ויקבע מעקב בעוד 3 חודשים.') : null, go)), sum);
   }
