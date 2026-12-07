@@ -94,6 +94,17 @@
     return list.map(x => ({ who: x && x.who, text: String((x && x.text) || '').replace(/\s+/g, ' ').trim().slice(0, 500) }))
       .filter(x => x.text).map(x => { if (!['client', 'me'].includes(x.who)) fail('invalid'); return x; });
   }
+  const taskText = x => 'בוצעה משימה' + (x.who === 'me' ? ' שלי' : '') + ': ' + x.text + (x.note ? '\n' + x.note : '');
+  // same as Crm.gs taskEvent_: the timeline entry follows the task, and goes away if it is reopened
+  function taskEvent(pid, before, now) {
+    const d = load();
+    const old = taskText(Object.assign({}, before, { note: '' }));
+    const e = d.events.slice().reverse().find(x => x.personId === pid && x.kind === 'task' &&
+      (x.data && x.data.taskId ? x.data.taskId === before.id : x.text === old || x.text.indexOf(old + '\n') === 0));
+    if (!now) { if (e) d.events = d.events.filter(x => x !== e); return; }
+    if (e) { e.text = taskText(now); e.data = { taskId: now.id }; }
+    else event(pid, 'task', taskText(now), { taskId: now.id });
+  }
   const addTasks = (pid, list, meeting) => list.forEach(x => load().tasks.push({ id: id(), personId: pid, meeting, who: x.who, text: x.text, created: iso(Date.now()), done: false, doneAt: '', note: '' }));
   const fmt = t => new Date(t).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' });
 
@@ -196,19 +207,18 @@
       }
       case 'crm_task': {
         const t = d.tasks.find(x => x.id === req.taskId && x.personId === p.id) || fail('not_found');
-        if (req.remove === true) { d.tasks = d.tasks.filter(x => x !== t); return done(get(p.id)); }
+        const before = Object.assign({}, t);
+        if (req.remove === true) { taskEvent(p.id, before, null); d.tasks = d.tasks.filter(x => x !== t); return done(get(p.id)); }
         let changed = false;
         if ('note' in req) { t.note = String(req.note || '').trim().slice(0, 2000); changed = true; }
         if ('text' in req) { const x = String(req.text || '').trim(); if (!x) fail('invalid'); t.text = x; changed = true; }
         if ('done' in req) {
           const on = req.done === true;
-          if (on !== t.done) {
-            t.done = on; t.doneAt = on ? iso(Date.now()) : '';
-            if (on) event(p.id, 'task', 'בוצעה משימה' + (t.who === 'me' ? ' שלי' : '') + ': ' + t.text + (t.note ? '\n' + t.note : ''));
-          }
+          if (on !== t.done) { t.done = on; t.doneAt = on ? iso(Date.now()) : ''; }
           changed = true;
         }
         if (!changed) fail('invalid');
+        taskEvent(p.id, before, t.done ? t : null);
         p.updated = iso(Date.now());
         return done(get(p.id));
       }
