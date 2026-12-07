@@ -407,6 +407,13 @@
     }
     if (next.length) view.append(sec('הצעד הבא'), card(next));
 
+    /* tasks from the meeting summaries */
+    const tasks = res.tasks || [];
+    if (tasks.length || CLIENT.includes(p.stage)) {
+      const open = tasks.filter(t => !t.done).length;
+      view.append(sec('משימות', open || null, false), card(tasksBlock(p, tasks, act)));
+    }
+
     /* contract + questionnaire: right after the next step (intro call), while there's something to send */
     if (['new', 'contact', 'intro'].includes(p.stage)) {
       view.append(sec('חוזה ושאלון'), card(onboardRow(p, act)));
@@ -471,6 +478,88 @@
     view.append(sec('פרטים'), card(detailsForm(p, act)));
   }
 
+  // one list per side (the client's, mine): open first, by meeting; done ones below, dimmed
+  function tasksBlock(p, tasks, act) {
+    const groups = [['client', 'של ' + firstName(p.name)], ['me', 'שלי']];
+    const order = (a, b) => (a.done - b.done) || (a.meeting - b.meeting) || a.created.localeCompare(b.created);
+    const out = groups.map(([who, label]) => {
+      const list = tasks.filter(t => t.who === who).sort(order);
+      if (!list.length) return null;
+      const left = list.filter(t => !t.done).length;
+      return h('div', { class: 'tasks' },
+        h('div', { class: 'tasks-head' }, h('b', {}, 'משימות ' + label), h('small', {}, left === 1 ? 'פתוחה אחת' : left ? left + ' פתוחות' : 'הכל בוצע')),
+        h('ul', {}, list.map(t => taskRow(p, t, act))));
+    });
+    if (!tasks.length) out.push(h('div', { class: 'all-clear' }, 'עוד אין משימות. הן נכנסות כאן מסיכום הפגישה, או ידנית.'));
+    out.push(h('div', { class: 'row' }, h('button', { class: 'ghost', type: 'button', style: 'width:100%;padding-block:.7rem', onclick: () => addTaskSheet(p, act) }, 'הוספת משימה')));
+    return out;
+  }
+
+  function taskRow(p, t, act) {
+    const box = h('input', { type: 'checkbox', checked: t.done, 'aria-label': (t.done ? 'בוצעה: ' : 'סימון שבוצעה: ') + t.text, onchange: e => {
+      e.target.checked = t.done; // the sheet decides
+      if (t.done) act(e.target, 'crm_task', { taskId: t.id, done: false }, () => toast('חזרה לפתוחות'));
+      else taskSheet(p, t, act);
+    } });
+    return h('li', { class: t.done ? 'done' : '' },
+      h('label', { class: 'tick' }, box, h('span', {})),
+      h('button', { class: 'task-body', type: 'button', onclick: () => taskSheet(p, t, act) },
+        h('span', { class: 'task-text' }, t.text),
+        t.note ? h('span', { class: 'task-note' }, t.note) : null,
+        h('small', {}, (t.meeting ? 'פגישה ' + t.meeting : 'לפני הליווי') + (t.done && t.doneAt ? ' · בוצע ' + dayLabel(t.doneAt) : ''))));
+  }
+
+  // mark done (or edit) with a note on how it went
+  function taskSheet(p, t, act) {
+    const note = h('textarea', { class: 'field', id: 'tk-note', placeholder: 'מה נעשה, איך זה הלך, מה יצא מזה' }, t.note || '');
+    const text = h('input', { class: 'field', id: 'tk-text', value: t.text, maxlength: 500, autocomplete: 'off' });
+    const go = h('button', { class: 'go', type: 'submit' }, t.done ? 'שמירה' : 'בוצע');
+    const send = async data => {
+      go.disabled = true;
+      const r = await act(null, 'crm_task', Object.assign({ taskId: t.id }, data));
+      if (r) { closeSheet(); toast(data.remove ? 'נמחקה' : data.done && !t.done ? 'סומנה כבוצעה' : 'נשמר'); } else go.disabled = false;
+    };
+    openSheet(h('form', { novalidate: true, onsubmit: e => {
+      e.preventDefault();
+      if (!text.value.trim()) { text.focus(); return; }
+      const data = { done: true, note: note.value.trim() };
+      if (text.value.trim() !== t.text) data.text = text.value.trim();
+      send(data);
+    } },
+      h('div', { class: 'row' }, closeX(), h('h2', {}, t.done ? 'משימה שבוצעה' : 'סימון שבוצעה')),
+      h('div', { class: 'row' },
+        h('p', { class: 'hint', style: 'margin-top:0' }, (t.who === 'me' ? 'משימה שלי' : 'משימה של ' + firstName(p.name)) + (t.meeting ? ' · פגישה ' + t.meeting : '')),
+        h('label', { class: 'lbl', for: 'tk-text' }, 'המשימה'), text,
+        h('label', { class: 'lbl', for: 'tk-note' }, 'מה נעשה (לא חובה)'), note, go,
+        h('div', { class: 'btns', style: 'margin-top:12px' },
+          t.done ? h('button', { class: 'ghost', type: 'button', onclick: () => send({ done: false }) }, 'החזרה לפתוחות') : null,
+          h('button', { class: 'ghost', type: 'button', onclick: () => { if (confirm('למחוק את המשימה?')) send({ remove: true }); } }, 'מחיקה')))), note);
+  }
+
+  function addTaskSheet(p, act) {
+    let who = 'client';
+    const text = h('textarea', { class: 'field', id: 'nt-text', placeholder: 'משימה בכל שורה' });
+    const pills = h('div', { class: 'pills', role: 'radiogroup', 'aria-label': 'של מי' }, [['client', 'של ' + firstName(p.name)], ['me', 'שלי']].map(([k, l]) =>
+      h('label', {}, h('input', { type: 'radio', name: 'nt-who', value: k, checked: k === who, onchange: () => { who = k; } }), h('span', {}, l))));
+    const go = h('button', { class: 'go', type: 'submit' }, 'הוספה');
+    openSheet(h('form', { novalidate: true, onsubmit: async e => {
+      e.preventDefault();
+      const list = taskLines(text.value, who);
+      if (!list.length) { text.focus(); return; }
+      go.disabled = true;
+      const r = await act(null, 'crm_tasks_add', { tasks: list });
+      if (r) { closeSheet(); toast(list.length === 1 ? 'המשימה נוספה' : list.length + ' משימות נוספו'); } else go.disabled = false;
+    } },
+      h('div', { class: 'row' }, closeX(), h('h2', {}, 'משימה חדשה')),
+      h('div', { class: 'row' }, h('span', { class: 'lbl' }, 'של מי'), pills,
+        h('label', { class: 'lbl', for: 'nt-text' }, 'המשימה'), text,
+        p.meetingsDone ? h('p', { class: 'hint', style: 'margin-top:.6rem' }, 'תשויך לפגישה ' + p.meetingsDone + '.') : null, go)), text);
+  }
+
+  // a line per task; "- " and "1. " at the start are dropped
+  const taskLines = (value, who) => String(value || '').split('\n')
+    .map(l => l.replace(/^\s*(?:[-•*·]|\d+[.)]\s)\s*/, '').trim()).filter(Boolean).slice(0, 30).map(text => ({ who, text }));
+
   function onboardRow(p, act) {
     const amount = h('input', { class: 'field', id: 'ob-amount', inputmode: 'numeric', autocomplete: 'off', placeholder: '0', value: p.amount ? p.amount.toLocaleString('he-IL') : '' });
     amount.addEventListener('input', () => { const d = amount.value.replace(/\D/g, '').slice(0, 7); amount.value = d ? Number(d).toLocaleString('he-IL') : ''; });
@@ -530,14 +619,19 @@
     const sum = h('textarea', { class: 'field', id: 'md-sum', placeholder: inProcess ? 'מה עשינו, מה המשימות עד הפגישה הבאה' : 'איך היה, מה הם צריכים' });
     const go = h('button', { class: 'go', type: 'submit' }, 'שמירה');
     const last = inProcess && p.meetingsDone + 1 >= MEETINGS;
+    const tClient = h('textarea', { class: 'field', id: 'md-tc', placeholder: 'משימה בכל שורה' });
+    const tMe = h('textarea', { class: 'field', id: 'md-tm', placeholder: 'משימה בכל שורה' });
     openSheet(h('form', { novalidate: true, onsubmit: async e => {
       e.preventDefault();
       go.disabled = true;
-      const r = await act(null, 'crm_meeting_done', { summary: sum.value.trim() });
+      const tasks = inProcess ? taskLines(tClient.value, 'client').concat(taskLines(tMe.value, 'me')) : [];
+      const r = await act(null, 'crm_meeting_done', { summary: sum.value.trim(), tasks });
       if (r) { closeSheet(); toast(last ? 'הליווי הסתיים. מעקב בעוד 3 חודשים' : 'נשמר'); loadAll().catch(() => {}); } else go.disabled = false;
     } },
       h('div', { class: 'row' }, closeX(), h('h2', {}, inProcess ? 'פגישה ' + (p.meetingsDone + 1) + ' התקיימה' : 'שיחת ההיכרות התקיימה')),
       h('div', { class: 'row' }, h('label', { class: 'lbl', for: 'md-sum' }, 'סיכום קצר (לא חובה)'), sum,
+        inProcess ? [h('label', { class: 'lbl', for: 'md-tc' }, 'משימות ל' + firstName(p.name) + ' (לא חובה)'), tClient,
+          h('label', { class: 'lbl', for: 'md-tm' }, 'משימות שלי (לא חובה)'), tMe] : null,
         last ? h('p', { class: 'hint', style: 'margin-top:.7rem' }, 'זו הפגישה האחרונה. הכרטיס יעבור ל"סיים" ויקבע מעקב בעוד 3 חודשים.') : null, go)), sum);
   }
 

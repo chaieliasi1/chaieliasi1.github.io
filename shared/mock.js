@@ -17,6 +17,7 @@
     if (db) return db;
     try { db = JSON.parse(localStorage.getItem(KEY)); } catch (e) { db = null; }
     if (!db) { db = seed(); save(); }
+    if (!db.tasks) db.tasks = []; // demo data saved before tasks existed
     return db;
   }
 
@@ -53,7 +54,13 @@
     ev(people[4], 'meeting', 'התקיימה פגישה 2 מתוך 4\nבנינו תקציב חודשי. משימה: לבטל שני מנויים.', null, iso(now - 20 * DAY));
     ev(people[5], 'payment', '', { amount: 2200, method: 'transfer' }, iso(now - 200 * DAY));
     ev(people[5], 'stage', 'סיים', null, people[5].endedAt);
-    return { people, events, agenda: [
+    const tasks = [];
+    const task = (p, meeting, who, text, done, note) => tasks.push({ id: id(), personId: p.id, meeting, who, text, created: iso(now - 20 * DAY),
+      done: !!done, doneAt: done ? iso(now - 10 * DAY) : '', note: note || '' });
+    task(people[4], 2, 'client', 'לבטל שני מנויים', true, 'ביטלו את הסטרימינג ואת חדר הכושר');
+    task(people[4], 2, 'client', 'לפתוח חשבון משותף אחד');
+    task(people[4], 2, 'me', 'לבדוק את העמלות בחשבון');
+    return { people, events, tasks, agenda: [
       { title: 'שיחת אפיון והתאמה: דניאל ומיכל אברהם', start: at(1, 20), end: at(1, 21) },
       { title: 'פגישה 3 מתוך 4: יעל ורון מזרחי', start: at(2, 19), end: at(2, 20) }
     ] };
@@ -70,7 +77,8 @@
     const p = find(pid);
     return {
       person: Object.assign({}, p, { onboardingUrl: p.onboardingToken && p.stage === 'sent' ? 'https://chaieliasi1.github.io/onboarding/c.html?t=' + p.onboardingToken : '' }),
-      events: load().events.filter(e => e.personId === pid).slice().reverse()
+      events: load().events.filter(e => e.personId === pid).slice().reverse(),
+      tasks: load().tasks.filter(t => t.personId === pid).map(t => Object.assign({}, t))
     };
   }
   function stage(p, s) {
@@ -80,6 +88,13 @@
     if (s === 'lost') p.followupAt = '';
   }
   const LABEL = { new: 'ליד חדש', contact: 'בקשר', intro: 'שיחת אפיון והתאמה', sent: 'נשלח חוזה', signed: 'חתם', active: 'בליווי', ended: 'סיים', lost: 'לא רלוונטי' };
+  function cleanTasks(list) {
+    if (list == null) return [];
+    if (!Array.isArray(list) || list.length > 60) fail('invalid');
+    return list.map(x => ({ who: x && x.who, text: String((x && x.text) || '').replace(/\s+/g, ' ').trim().slice(0, 500) }))
+      .filter(x => x.text).map(x => { if (!['client', 'me'].includes(x.who)) fail('invalid'); return x; });
+  }
+  const addTasks = (pid, list, meeting) => list.forEach(x => load().tasks.push({ id: id(), personId: pid, meeting, who: x.who, text: x.text, created: iso(Date.now()), done: false, doneAt: '', note: '' }));
   const fmt = t => new Date(t).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' });
 
   function handle(req) {
@@ -153,17 +168,48 @@
       }
       case 'crm_meeting_done': {
         let label = 'התקיימה שיחת אפיון והתאמה';
+        let counted = false;
         const kind = p.nextMeetingKind || (['sent', 'signed', 'active'].includes(p.stage) ? 'process' : 'intro');
         p.nextMeetingKind = '';
         if (kind === 'process' && ['sent', 'signed', 'active'].includes(p.stage)) {
           p.meetingsDone += 1;
+          counted = true;
           label = 'התקיימה פגישה ' + p.meetingsDone + ' מתוך ' + MEETINGS;
           stage(p, p.meetingsDone >= MEETINGS ? 'ended' : 'active');
         }
         d.agenda = d.agenda.filter(a => !a.title.endsWith(': ' + p.name));
         p.nextMeetingAt = '';
+        const tasks = cleanTasks(req.tasks);
         event(p.id, 'meeting', label + (req.summary ? '\n' + req.summary : ''));
         if (p.stage === 'ended' && p.meetingsDone >= MEETINGS) event(p.id, 'stage', LABEL.ended);
+        addTasks(p.id, tasks, counted ? p.meetingsDone : 0);
+        return done(get(p.id));
+      }
+      case 'crm_tasks_add': {
+        const tasks = cleanTasks(req.tasks);
+        if (!tasks.length) fail('invalid');
+        const meeting = req.meeting == null ? p.meetingsDone : Math.round(Number(req.meeting));
+        if (!(meeting >= 0 && meeting <= MEETINGS)) fail('invalid');
+        addTasks(p.id, tasks, meeting);
+        p.updated = iso(Date.now());
+        return done(get(p.id));
+      }
+      case 'crm_task': {
+        const t = d.tasks.find(x => x.id === req.taskId && x.personId === p.id) || fail('not_found');
+        if (req.remove === true) { d.tasks = d.tasks.filter(x => x !== t); return done(get(p.id)); }
+        let changed = false;
+        if ('note' in req) { t.note = String(req.note || '').trim().slice(0, 2000); changed = true; }
+        if ('text' in req) { const x = String(req.text || '').trim(); if (!x) fail('invalid'); t.text = x; changed = true; }
+        if ('done' in req) {
+          const on = req.done === true;
+          if (on !== t.done) {
+            t.done = on; t.doneAt = on ? iso(Date.now()) : '';
+            if (on) event(p.id, 'task', 'בוצעה משימה' + (t.who === 'me' ? ' שלי' : '') + ': ' + t.text + (t.note ? '\n' + t.note : ''));
+          }
+          changed = true;
+        }
+        if (!changed) fail('invalid');
+        p.updated = iso(Date.now());
         return done(get(p.id));
       }
       case 'crm_followup_done': {
@@ -188,6 +234,7 @@
         if (req.confirm !== true) fail('invalid');
         d.people = d.people.filter(x => x.id !== p.id);
         d.events = d.events.filter(e => e.personId !== p.id);
+        d.tasks = d.tasks.filter(t => t.personId !== p.id);
         return done({});
     }
     fail('invalid');
